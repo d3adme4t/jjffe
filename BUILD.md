@@ -72,6 +72,10 @@ cd /path/to/FFE/
 ./ffelnxsdl
 ```
 
+To control the AndyJ patches, copy `jjffe.cfg` into the game directory next to
+`ffelnxsdl` (or run from a directory that contains it) and edit its `[PATCHES]` section.
+All patches are off as shipped. See [`docs/ANDYJ_PATCHES.md`](docs/ANDYJ_PATCHES.md).
+
 The executable expects to find `data_blob/data_blob.bin` in the current working directory or a parent directory.
 
 **Note:** This release build does not include tests. The full test suite is available in the development repository.
