@@ -38,6 +38,7 @@
 #include "jjffe/planet_render.h"
 #include "jjffe/planet_root_seed.h"
 #include "jjffe/terrain_query.h"
+#include "jjffe/core/patch_gates.h"
 #include "jjffe/planet_shade_trace.h"
 #include "jjffe/planet_ab.h"
 #include "jjffe/bitmap_table.h"
@@ -135,6 +136,7 @@ void FUNC_000699(void);
 void FUNC_000909(uint32_t system, int32_t misjump);
 void FUNC_000229_SysMenuSwitchOn(void);
 void FUNC_000207_SysMenuUpdateAccel(void);
+void FUNC_000220_SysMenuStopTime(void);
 void FUNC_000218_SysMenuReset_Event0(int32_t param_1);
 void FUNC_000224_SysMenuProcessEsc_Event1(void);
 void FUNC_000209_SysMenuProcessBackground_Event3(void);
@@ -2355,6 +2357,8 @@ static int32_t& DATA_009056 = *reinterpret_cast<int32_t*>(g_bss8804 + 0x48f0);  
 static int32_t& DATA_009057 = *reinterpret_cast<int32_t*>(g_bss8804 + 0x48f4);  // Display value
 static int8_t& DATA_009063 = *reinterpret_cast<int8_t*>(g_bss8804 + 0x4921);  // Counter / parameter
 static i32_unaligned& DATA_009050 = *reinterpret_cast<i32_unaligned*>(g_bss8804 + 0x48d6);  // Console index offset
+static int32_t s_aj899f6d = 0;  // AJ 0x899f6d, RememberMilitaryBoardIdx (bss dword, not saved)
+static int16_t s_aj899f96 = 0;  // AJ 0x899f96, NoClickRepeatDuringVideo hold threshold (bss word, starts at 0, not saved)
 static int32_t& DATA_009061 = *reinterpret_cast<int32_t*>(g_bss8804 + 0x491c);  // Display value (fixed-point)
 static int32_t  DATA_009125 = 0;         // LongJmp buffer
 [[maybe_unused]] static int32_t  DATA_009272 = 0;         // Memory pool state
@@ -2368,7 +2372,7 @@ static int32_t DATA_007259[jjffe::data::SIZE_DATA_007259 / 4] = {-1};
 static uint32_t DATA_008802 = 0;        // Random orientation value (pitch)
 static uint32_t DATA_008803 = 0;        // Random orientation value (yaw)
 static uint32_t& DATA_008861 = *reinterpret_cast<uint32_t*>(g_bss8804 + 0xc8);  // Player ship object pointer (LP64-safe)
-static int32_t& DATA_008867 = *reinterpret_cast<int32_t*>(g_bss8804 + 0xdc);  // Game timer/counter
+static int32_t& DATA_008867 = *reinterpret_cast<int32_t*>(g_bss8804 + 0xdc);  // Range/altitude to the reference body (signed; FUNC_001033 sets it each frame, -1 -> 0x7fffffff)
 // BindMissionObjectTable: the array the mission's +0x56 indexes (0 = DATA_009133).
 static intptr_t s_missionObjTable = 0;
 static int32_t s_missionObjCount = 0;
@@ -3586,10 +3590,23 @@ void HandleSlotCompletion(int32_t* slot)
     FUNC_000061(slot);
 }
 
+// AndyJ v1.17 beta 2 changelog: HitchhikerMessageFix — AJ's DATA_001699 entry 0x1d4 (FFED3DAJ.exe file 3544271,
+// == Translations/EN/strings_1699.dat[0x1d4]). Not in ffedat.asm; served only while the flag is on.
+static const char kHitchhikerThanks1D4[] =
+    "Thanks for bringing us here. The $[MiR(Finn cash) has been transferred to your account. Good Luck!";
+static_assert(sizeof(kHitchhikerThanks1D4) == 99, "AJ string 0x1d4 is 98 chars + NUL");
+
 // FUNC_000062 (ffe.asm:6954) — ff a8xx expand: mission string code & 0x1ff of
 // DATA_001699 into dst with vars; returns FUNC_001347's cursor (one past the NUL).
 intptr_t FUNC_000062(uint32_t param1, intptr_t param2, intptr_t param3)
 {
+    // AndyJ v1.17 beta 2 changelog: HitchhikerMessageFix (ffed3daj table 0x756b70 has 469 entries; [0x1d4] = new text).
+    // Index 0x1d4 is past DATA_001699[468]: only emitted by the patched image, never expanded with the flag off.
+    if (g_patchGates.HitchhikerMessageFix && (param1 & 0x1ff) == 0x1d4) {
+        static const char* const kOverlay1D4[1] = {kHitchhikerThanks1D4};
+        return FUNC_001347(param3, 0, param2,
+                           reinterpret_cast<intptr_t*>(const_cast<char**>(kOverlay1D4)));
+    }
     return FUNC_001347(param3, static_cast<int32_t>(param1 & 0x1ff), param2,
                        reinterpret_cast<intptr_t*>(const_cast<char**>(DATA_001699)));
 }
@@ -10947,6 +10964,19 @@ void FUNC_000839(int32_t* param_1)
     }
 }
 
+// AndyJ UnexploredSystemInfo (gate 0x7a5cb7 = raw cfg byte, case 0xd): AJ tests `cmpb $1,gate; jg allow; jl orig`
+// and, for 1, `mov 0x7e6a02,%r; cmp 0x7e6b74,%r; je allow`: mode > 1 always allows, 1 allows only when
+// DATA_008885 (the player's system) == DATA_008958 (the selected system), <= 0 (signed byte) takes the
+// original path. Called only inside `if (g_patchGates.UnexploredSystemInfo && ...)` and
+// `if (g_patchGates.UnexploredSystemInfoCrashFix && ...)` conditions.
+static bool AjUnexploredSystemInfoAllows()
+{
+    const int8_t mode = static_cast<int8_t>(g_patchGates.UnexploredSystemInfoMode);
+    if (mode > 1) return true;
+    if (mode < 1) return false;
+    return static_cast<uint32_t>(static_cast<int32_t>(DATA_008885)) == DATA_008958;
+}
+
 // FUNC_000840 — Mission panel / system-map input + overlay (Ghidra score 15)
 void FUNC_000840(void)
 {
@@ -10992,6 +11022,14 @@ void FUNC_000840(void)
         if (DATA_007673) reinterpret_cast<void(*)(uint32_t)>(DATA_007673)(k);
     };
 
+    // AndyJ SystemInfoDisplayFix (gate 0x7a5d02, case 0xb; v1.11 changelog): AJ's `cmpb $1,gate; je` before
+    // each `cmp byte [ebx+0x268],0` (DATA_008953) at ffed3daj 0x42ac2e/0x42ac7a/0x42acc6/0x42ae3f lets the System
+    // Data / Trade / Government buttons open FUNC_000842 with no star highlighted instead of falling through to
+    // JUMP_003454 (ffe.asm L57458/57475/57492/57597). Read once per call: nothing here writes g_patchGates.
+    // AJ's ungated `mov [0x899fde],action` at the same sites is D3D redraw bookkeeping, not ported.
+    bool ajSysInfo = false;
+    if (g_patchGates.SystemInfoDisplayFix) ajSysInfo = true;
+
     if (bVar2 != 0) {
         if (DATA_008965 != 0) {
             switch (bVar2) {
@@ -11007,7 +11045,7 @@ void FUNC_000840(void)
                 FUNC_000262_ConsoleSetButtonImage(0x23, 1);
                 break;
             case 0xf7:
-                if (DATA_008953 != 0) {
+                if (DATA_008953 != 0 || ajSysInfo) {
                     DATA_008965 = 0;
                     FUNC_000842();
                     FUNC_000262_ConsoleSetButtonImage(0x22, 1);
@@ -11066,7 +11104,12 @@ void FUNC_000840(void)
                     goto JUMP_003454;
                 }
                 if (bVar2 == 0x6e || bVar2 == 0x72) {
-                    if (DATA_008962 != 0) {
+                    // AndyJ UnexploredSystemInfo U1 (ffed3daj 0x42ad57): an allowed mode skips `cmp dword
+                    // [ebx+0x28c],0 / jz JUMP_003454` (ffe.asm L57534-57535) and opens the 3D system view of an
+                    // unexplored system. AJ's ungated extra button images after FUNC_000974 are not ported.
+                    bool ajUnexplored = false;
+                    if (g_patchGates.UnexploredSystemInfo && AjUnexploredSystemInfoAllows()) ajUnexplored = true;
+                    if (DATA_008962 != 0 || ajUnexplored) {
                         FUNC_000974();
                         for (iVar7 = 0x1c; iVar7 < 0x25; iVar7++) FUNC_000263_ConsoleShowButton(iVar7);
                         return;
@@ -11083,7 +11126,7 @@ void FUNC_000840(void)
                     return;
                 }
                 if (bVar2 == 0xf7) {
-                    if (DATA_008953 != 0) {
+                    if (DATA_008953 != 0 || ajSysInfo) {
                         FUNC_000842();
                         FUNC_000262_ConsoleSetButtonImage(0x22, 1);
                         FUNC_000262_ConsoleSetButtonImage(0x1f, 0);
@@ -11097,7 +11140,7 @@ void FUNC_000840(void)
         } else {
             switch (bVar2) {
             case 0xf9:
-                if (DATA_008953 != 0) {
+                if (DATA_008953 != 0 || ajSysInfo) {
                     FUNC_000842();
                     FUNC_000262_ConsoleSetButtonImage(0x22, 1);
                     FUNC_000262_ConsoleSetButtonImage(0x20, 1);
@@ -11106,7 +11149,7 @@ void FUNC_000840(void)
                 }
                 break;
             case 0xfa:
-                if (DATA_008953 != 0) {
+                if (DATA_008953 != 0 || ajSysInfo) {
                     FUNC_000842();
                     FUNC_000262_ConsoleSetButtonImage(0x22, 1);
                     FUNC_000262_ConsoleSetButtonImage(0x1f, 1);
@@ -11433,7 +11476,11 @@ void FUNC_000842(void) {
     DATA_008627 = 1;
     DATA_008628 = 0;
 
-    if (DATA_008962 == 0) {
+    // AndyJ UnexploredSystemInfo U2 (ffed3daj 0x42b8c6): an allowed mode skips `cmp dword [DATA_008962],0 /
+    // jz JUMP_003484` (ffe.asm L58436-58437) and shows the system data of an unexplored system.
+    bool ajUnexplored = false;
+    if (g_patchGates.UnexploredSystemInfo && AjUnexploredSystemInfoAllows()) ajUnexplored = true;
+    if (DATA_008962 == 0 && !ajUnexplored) {
         FUNC_000956(0);
         if (DATA_007644) {
             reinterpret_cast<void(*)(uint32_t, uint32_t*, int32_t, int32_t,
@@ -11490,7 +11537,11 @@ void FUNC_000843(void)
             return;
         }
         if (uVar1 == 0x6e || uVar1 == 0x72) {
-            if (DATA_008962 == 0) return;
+            // AndyJ UnexploredSystemInfo U3 (ffed3daj 0x42bddf): an allowed mode skips `cmp dword
+            // [DATA_008962],0 / jz JUMP_003520` (ffe.asm L58774-58775). Not ported: AJ's extra button images.
+            bool ajUnexplored = false;
+            if (g_patchGates.UnexploredSystemInfo && AjUnexploredSystemInfoAllows()) ajUnexplored = true;
+            if (DATA_008962 == 0 && !ajUnexplored) return;
             if (DATA_007676) reinterpret_cast<void(*)()>(DATA_007676)();
             FUNC_000974();
             for (int32_t i = 0x1c; i <= 0x24; i++) FUNC_000263_ConsoleShowButton(i);
@@ -11537,8 +11588,21 @@ void FUNC_000843(void)
             int32_t local_8 = 0;
             uint32_t local_c = 0, local_10 = 0, local_14 = 0;
             FUNC_000870((int32_t)DATA_008958, &local_8, &local_c, &local_10, &local_14);
+            // ffe.asm:61174 hands back DATA_008790 itself and L58583-58585 test byte [eax+ebx] for ebx 0..0x20,
+            // so good 0x20 is DATA_008791's first byte (0xd, ffe.asm:61172). Index a copy of that storage, as
+            // FUNC_000622 does, not the 32-bit copy of its address (faults on LP64/PIE).
+            uint8_t flags8790[0x21];
+            std::memcpy(flags8790, DATA_008790, 0x20);
+            flags8790[0x20] = static_cast<uint8_t>(DATA_008791);
+            // AndyJ HideTradeInfoWithoutStations (ffed3daj 0x42bb82, gate 0x3fe40f5, case 0xc; v1.15 beta 1 changelog):
+            // after `xor ebx,ebx` (ffe.asm L58582), no starports or orbital stations (byte DATA_008855 == 0) skips the
+            // commodity list and ends as the list does (FUNC_001637_FlipScreen; jmp JUMP_003520, L58684-58686).
+            if (g_patchGates.HideTradeInfoWithoutStations && DATA_008855 == 0) {
+                FUNC_001637_FlipScreen();
+                return;
+            }
             for (int32_t iVar5 = 0; iVar5 < 0x21; iVar5++) {
-                uint8_t flags = *(uint8_t*)(intptr_t)(local_8 + iVar5);
+                uint8_t flags = flags8790[iVar5];
                 auto draw = [&](int32_t& counter, int32_t x) {
                     int32_t iVar8 = counter * 9;
                     counter = counter + 1;
@@ -11589,6 +11653,21 @@ void FUNC_000843(void)
         }
     }
 
+    // AndyJ UnexploredSystemInfo U4 (ffed3daj 0x42bf38, AJ-new at the start of JUMP_003503, before ffe.asm
+    // L58857): switch on, mode not allowing, unexplored system -> GuiSetLastAction(action) and JUMP_003520.
+    // AJ also runs this check with the switch off (v1.13b4 crash fix): UnexploredSystemInfoCrashFix, below.
+    if (g_patchGates.UnexploredSystemInfo && uVar1 >= 0x80 && !AjUnexploredSystemInfoAllows() && DATA_008962 == 0) {
+        if (DATA_007673) reinterpret_cast<void(*)(uint32_t)>(DATA_007673)(uVar1);
+        return;
+    }
+    // AndyJ UnexploredSystemInfoCrashFix (ffed3daj 0x42bf38, v1.13 beta 4 changelog): the same U4 check while
+    // UnexploredSystemInfo is 0 (AJ runs it whenever the mode does not allow). An unexplored system has no tree
+    // (FUNC_000842 skips FUNC_000878), so FUNC_000851's walk runs off DATA_008778 and faults (NASM and port alike).
+    if (g_patchGates.UnexploredSystemInfoCrashFix && uVar1 >= 0x80 && !AjUnexploredSystemInfoAllows() &&
+        DATA_008962 == 0) {
+        if (DATA_007673) reinterpret_cast<void(*)(uint32_t)>(DATA_007673)(uVar1);
+        return;
+    }
     if (uVar1 < 0x80) {
         if (DATA_007673) reinterpret_cast<void(*)(uint32_t)>(DATA_007673)(uVar1);
     } else if (uVar1 < 0xbd) {
@@ -12265,6 +12344,22 @@ void FUNC_000865(int32_t* param_1)
     }
 }
 
+// AndyJ ForcePlanetRotation (AJ-new 0x4e3340 via thunk 0x402e19, sole caller AJ 0x42d534 in FUNC_000866; gate
+// 0x3fe40fb, case 0x20; v1.08 changelog). Model word +0x82 (movzwl): 0x7d..0x89 true; 0x75..0x7c true only if
+// the parent (byte +0x56) has model word 0x8a..0x94 (a star). The parent is looked up in DATA_009133 even when the
+// object belongs to the orrery pool, as AJ does. AJ's +0x124 local is dead. Not a FUNC_ body.
+static bool AjForcePlanetRotationBody(intptr_t obj)
+{
+    const int32_t m = *reinterpret_cast<const uint16_t*>(obj + 0x82);          // movzwl 0x82
+    if (m < 0x75 || m > 0x89) return false;
+    if (m >= 0x7d) return true;
+    const uint8_t p = *reinterpret_cast<const uint8_t*>(obj + 0x56);
+    if (p == 0) return false;
+    const intptr_t par = ((intptr_t(*)(int32_t, intptr_t))(intptr_t)DATA_007754)(p, DATA_009133);  // call *0x78e2e5
+    const int32_t pm = *reinterpret_cast<const uint16_t*>(par + 0x82);           // movzwl
+    return pm >= 0x8a && pm <= 0x94;
+}
+
 // --- Group: Game Object / Entity Management ---
 
 // FUNC_000866 (ffe.asm:60747) — UpdateObjectPhysics: Position/rotation update
@@ -12295,8 +12390,11 @@ static void UpdateObjectPhysicsAt(uint32_t uVar3, uint32_t uVar2, intptr_t uVar1
         if ((*(uint8_t*)(intptr_t)(uVar1 + 0x14c) & 0x10) != 0) {
             FUNC_000865((int32_t*)(intptr_t)uVar1);
         }
-        if (*(int8_t*)(intptr_t)(uVar1 + 200) != 0) {
-            int32_t iVar5 = *(int8_t*)(intptr_t)(uVar1 + 200) - 1;
+        int8_t spin = *(int8_t*)(intptr_t)(uVar1 + 0xc8);                     // L60832 mov dl,[ebx+0xc8]
+        // AndyJ ForcePlanetRotation (AJ 0x42d52a, replaces the jz at L60834): spin byte 0 -> 1 in a register only.
+        if (g_patchGates.ForcePlanetRotation && spin == 0 && AjForcePlanetRotationBody(uVar1)) spin = 1;
+        if (spin != 0) {
+            int32_t iVar5 = spin - 1;
             if (iVar5 >= 0) {
                 local_c = local_c << (iVar5 & 0x1f);
                 uVar3 = uVar3 << (iVar5 & 0x1f);
@@ -12699,18 +12797,50 @@ void FUNC_000875(void)
         return reinterpret_cast<int32_t*>(static_cast<void*>(SysObjHandcodedTable() + i));
     };
     auto End = [](int i) { SysObjHandcodedTable()[i].mass = 0; };
+    // AndyJ EarthPlanetType and city positions (FFED3DAJ 0x42dcf8, 0x42dd37..0x42de2d): 15 push immediates become
+    // cfg values when their flag is on. Position1 is FUNC_000874's argument 4, Position2 argument 3.
+    int32_t earthModel = 0x81;  // L61534
+    int32_t londonPos1 = 0xb34;  // L61554
+    int32_t londonPos2 = static_cast<int32_t>(0xffffcc90);  // L61555
+    int32_t parisPos1 = 0x7c1;  // L61565
+    int32_t parisPos2 = static_cast<int32_t>(0xffffc7b1);  // L61566
+    int32_t tokyoPos1 = 0x956;  // L61576
+    int32_t tokyoPos2 = static_cast<int32_t>(0xffff84ef);  // L61577
+    int32_t newYorkPos1 = 0x285;  // L61587
+    int32_t newYorkPos2 = static_cast<int32_t>(0xffff5e59);  // L61588
+    int32_t newMoscowPos1 = 0xfcc;  // L61598
+    int32_t newMoscowPos2 = static_cast<int32_t>(0xffffb738);  // L61599
+    int32_t newSanFranciscoPos1 = static_cast<int32_t>(0xffffefec);  // L61609
+    int32_t newSanFranciscoPos2 = static_cast<int32_t>(0xffff6124);  // L61610
+    int32_t sydneyPos1 = static_cast<int32_t>(0xfffff636);  // L61620
+    int32_t sydneyPos2 = static_cast<int32_t>(0xffff94a5);  // L61621
+    if (g_patchGates.EarthPlanetType) earthModel = g_patchGates.EarthPlanetTypeValue;
+    if (g_patchGates.LondonPosition1) londonPos1 = g_patchGates.LondonPosition1Value;
+    if (g_patchGates.LondonPosition2) londonPos2 = g_patchGates.LondonPosition2Value;
+    if (g_patchGates.ParisPosition1) parisPos1 = g_patchGates.ParisPosition1Value;
+    if (g_patchGates.ParisPosition2) parisPos2 = g_patchGates.ParisPosition2Value;
+    if (g_patchGates.TokyoPosition1) tokyoPos1 = g_patchGates.TokyoPosition1Value;
+    if (g_patchGates.TokyoPosition2) tokyoPos2 = g_patchGates.TokyoPosition2Value;
+    if (g_patchGates.NewYorkPosition1) newYorkPos1 = g_patchGates.NewYorkPosition1Value;
+    if (g_patchGates.NewYorkPosition2) newYorkPos2 = g_patchGates.NewYorkPosition2Value;
+    if (g_patchGates.NewMoscowPosition1) newMoscowPos1 = g_patchGates.NewMoscowPosition1Value;
+    if (g_patchGates.NewMoscowPosition2) newMoscowPos2 = g_patchGates.NewMoscowPosition2Value;
+    if (g_patchGates.NewSanFranciscoPosition1) newSanFranciscoPos1 = g_patchGates.NewSanFranciscoPosition1Value;
+    if (g_patchGates.NewSanFranciscoPosition2) newSanFranciscoPos2 = g_patchGates.NewSanFranciscoPosition2Value;
+    if (g_patchGates.SydneyPosition1) sydneyPos1 = g_patchGates.SydneyPosition1Value;
+    if (g_patchGates.SydneyPosition2) sydneyPos2 = g_patchGates.SydneyPosition2Value;
     FUNC_000873(Hc(0), 0xbebc200, 0, 0, 0, 0, 0, 0, 0x16a8, 2, 0, 0x16, 0x8d, "Sol");
     FUNC_000873(Hc(1), 0x21, 0, 0xce, 0x46, 1, 0x1a5472, 0x1e, 0x15e, 0, 0, 3, 0x78, "Mercury");
     FUNC_000873(Hc(2), 0, 0, 0, 0x384, 2, 0xdc, 0x32, 0xf, 0xc, 0, 0x20, 0x48, "Daedalus");
     FUNC_000873(Hc(3), 0x1e7, 0, 1, 0x22, 1, 0x313423, 0xdc, 0x1e0, 0, 0, 0xc, 0x7b, "Venus");
-    FUNC_000873(Hc(4), 0x256, 0x12340abc, 0x11, 0, 1, 0x4407bb, 0x5a, 0x16, 1, 0x17, 0xa, 0x81, "Earth");
-    FUNC_000874(Hc(5), 0, 0xffffcc90, 0xb34, 5, 0x54, "London");
-    FUNC_000874(Hc(6), 0, 0xffffc7b1, 0x7c1, 5, 0x53, "Paris");
-    FUNC_000874(Hc(7), 0, 0xffff84ef, 0x956, 5, 0x5a, "Tokyo");
-    FUNC_000874(Hc(8), 0, 0xffff5e59, 0x285, 5, 0x54, "New York");
-    FUNC_000874(Hc(9), 0, 0xffffb738, 0xfcc, 5, 0x54, "New Moscow");
-    FUNC_000874(Hc(10), 0, 0xffff6124, 0xffffefec, 5, 0x5a, "New San Francisco");
-    FUNC_000874(Hc(11), 0, 0xffff94a5, 0xfffff636, 5, 0x5a, "Sydney");
+    FUNC_000873(Hc(4), 0x256, 0x12340abc, 0x11, 0, 1, 0x4407bb, 0x5a, 0x16, 1, 0x17, 0xa, earthModel, "Earth");
+    FUNC_000874(Hc(5), 0, londonPos2, londonPos1, 5, 0x54, "London");
+    FUNC_000874(Hc(6), 0, parisPos2, parisPos1, 5, 0x53, "Paris");
+    FUNC_000874(Hc(7), 0, tokyoPos2, tokyoPos1, 5, 0x5a, "Tokyo");
+    FUNC_000874(Hc(8), 0, newYorkPos2, newYorkPos1, 5, 0x54, "New York");
+    FUNC_000874(Hc(9), 0, newMoscowPos2, newMoscowPos1, 5, 0x54, "New Moscow");
+    FUNC_000874(Hc(10), 0, newSanFranciscoPos2, newSanFranciscoPos1, 5, 0x5a, "New San Francisco");
+    FUNC_000874(Hc(11), 0, sydneyPos2, sydneyPos1, 5, 0x5a, "Sydney");
     FUNC_000873(Hc(12), 0, 0, 0, 0xeb, 5, 0x4e9, 0x78, 0xf, 0xa, 0, 0x22, 0x50, "Abraham Lincoln");
     FUNC_000873(Hc(13), 0, 0, 0, 0xeb, 5, 0x4e9, 0xf0, 0xf, 0xa, 0, 0x22, 0x50, "M.Gorbachev");
     FUNC_000873(Hc(14), 0, 0, 0, 0xeb, 5, 0x4e9, 0, 0xf, 0xa, 0, 0x22, 0x50, "Li Qing Jao");
@@ -13656,7 +13786,7 @@ uint32_t g_fireDispatchCount = 0;   // subset that passed the fire gate into FUN
 uint32_t g_shotSpawnCount = 0;      // FUNC_000931 bolts actually spawned
 static bool TraceFire() { static const bool on = getenv("JJFFE_TRACE_FIRE") != nullptr; return on; }
 
-// FUNC_000931 — Combat camera / weapon setup (called from FUNC_001040)
+// FUNC_000931 — Laser fire: one weapon shot for obj (called from FUNC_001040 and the FUNC_000149 retry)
 int32_t FUNC_000926(uint32_t p1, uint32_t p2);
 
 void FUNC_000931(intptr_t param_1, int32_t param_2)
@@ -13680,6 +13810,14 @@ void FUNC_000931(intptr_t param_1, int32_t param_2)
     }
     DATA_008836 = bVar1;
     if (param_1 == DATA_008861) {
+        // AndyJ BlockLaserFireFromCabin (ffed3daj 0x4337a4, gate 0x7a5cfc, cfg 0x7a3997 case 4;
+        // AJ v1.10 changelog). AJ inserts, right after ffe.asm L69749 (jnz JUMP_003897):
+        //   cmpb $1,gate; jne fire; cmpb $0,DATA_008631; je 0x433ad5
+        // 0x433ad5 is the epilogue JUMP_003909 (L69992): the player's whole shot is skipped
+        // (fire event, latch, bolt, energy/heat). DATA_008631 is the module-3 (flight view)
+        // action-4 enable byte: 0xff in the cockpit, 0 on a cabin screen or after death.
+        // DATA_008836 is already stored. Flag read every call.
+        if (g_patchGates.BlockLaserFireFromCabin && DATA_008631 == 0) return;
         FUNC_000034(5, ((uint32_t)bVar1 >> 3 & 0xf) + 1999);
         if (FUNC_000035(5) == 0) {
             return;
@@ -14635,7 +14773,11 @@ void FUNC_000915(void) {
     ((void(*)())(intptr_t)DATA_007632)();
 }
 
-// FUNC_000919 (37L) — FUNC_000919, DATA_007632
+// FUNC_000919 (ffe.asm L68341-68384, Pos 3c568) — load-game restart, sole caller FUNC_000185 via
+// DATA_007215 after a commander file loads: DPalBuild, clear the session state (DATA_008835,
+// 9155/9156/9122/8941/9157, 9078, DATA_008800[0..63]; DATA_008837 = -1), module event 2 {3,0}
+// (FUNC_000148), stop song/samples, module 3 Escape FUNC_000144(3, 1, 0) (= FUNC_001002, whose
+// module switch resumes time via FUNC_000227), then _LongJmp to the game loop (DATA_009126).
 void FUNC_000919(void) {
     ((void(*)())(intptr_t)DATA_007632)();
     DATA_008835 = 0;
@@ -14655,6 +14797,10 @@ void FUNC_000919(void) {
     FUNC_001903_SoundStopSong();
     FUNC_001909_SoundStopAllSamples();
     FUNC_000144(3, 1, 0);
+    // AndyJ PauseAfterLoad (AJ 0x432878: cmpb $1,0x7945ce; jne; call 0x4111d1, between ffe.asm
+    // L68378 and L68379; gate 0x7945ce, case 0x2c): stop time after the module 3 switch has
+    // resumed it, so a loaded game starts paused. Off by default; flag read every call.
+    if (g_patchGates.PauseAfterLoad) FUNC_000220_SysMenuStopTime();
     _LongJmp(&DATA_009126, 1);
 }
 
@@ -15784,6 +15930,7 @@ void FUNC_000998(void) {
     DATA_008913 = 0;
     DATA_008911 = 0;
     DATA_009091 = 0;
+    s_aj899f6d = 0;  // AJ 0x436acf
     uint32_t* puVar1 = (uint32_t*)&DATA_009095;
     for (int iVar2 = 0; iVar2 < 6; iVar2++) {
         *puVar1 = 0;
@@ -16647,7 +16794,8 @@ void FUNC_001021(uint32_t param_1)
     FUNC_001035(param_1);
 }
 
-// FUNC_001031 — Combat state machine entry
+// FUNC_001031 (ffe.asm L76232) — player-state 0x26 handler of DATA_007255 (dispatched by FUNC_001009):
+// FUNC_001033, then FUNC_001037 flight controls, FUNC_001041, [DATA_006142] (FUNC_000601), FUNC_001046, ...
 void FUNC_001031(int32_t* obj)
 {
     if (!obj) return;
@@ -16860,10 +17008,19 @@ void FUNC_001036(int param_1) {
     // if ((int)(((local_14 ^ (int)local_14 >> 0x1f) - ((int)local_14 >> 0x1f)) +
     // return;
 
-// FUNC_001037 — Object spawn post-init
+// FUNC_001037 (ffe.asm L76697-76776) — player flight controls, called by the player-state handlers
+// FUNC_001021 (state 0), FUNC_001024 (6), FUNC_001013 (0x24) and FUNC_001031 (0x26) of DATA_007255
+// (dispatched by FUNC_001009, module 3 event 5). Only while DATA_008630 < 0: unless DATA_008871 bit 0,
+// Return (DATA_007692 == 0) raises / RShift (DATA_007694 == 0) lowers the set speed DATA_008918
+// (+0x1b8) by FUNC_001121 (real frame time, so also while paused), then FUNC_001038 steering.
 void FUNC_001037(intptr_t param_1)
 {
     if (DATA_008630 < 0) {
+        // AndyJ NoFlightInputsWhilePaused (AJ 0x4389fa: xor eax; call 0x4033c8 -> predicate 0x515130;
+        // cmp $0; je JUMP_004290, between ffe.asm L76707 and L76708; gate 0x7a5cb5, case 3): while time
+        // is stopped in the flight view module outside the turret views 2/3, return before the set-speed
+        // keys and FUNC_001038. The FUNC_001429 mouse-mickey half (AJ 0x511ba0) is not ported.
+        if (g_patchGates.NoFlightInputsWhilePaused && DATA_007706 == 0 && static_cast<uint8_t>(DATA_008619) == 3 && DATA_008872 != 2 && DATA_008872 != 3) return;
         if ((DATA_008871 & 1) == 0) {
             if (DATA_007692 == 0) {
                 if (DATA_008918 < 0) {
@@ -16947,6 +17104,8 @@ void FUNC_001038(int32_t param_1)
         rot[1] = FUNC_CheckInputWrap(droll, rot[1]);
         return;
     }
+    // AndyJ NoTurretMovementWhilePaused (pre-release (2013-03-27) changelog; cfg 0x7a398a case 2, gate 0x7a5cb4, ffed3daj 0x438d71; AJ DAT_0078dd41 == DATA_007706, 0 = time stopped). An earlier analysis mislabelled this BetaLyraeFix.
+    if (g_patchGates.NoTurretMovementWhilePaused && DATA_007706 == 0) return;
     auto setLow16 = [](auto& label, int16_t v) {
         label = static_cast<std::remove_reference_t<decltype(label)>>(
             (static_cast<uint32_t>(label) & 0xffff0000u) | static_cast<uint16_t>(v));
@@ -17065,7 +17224,8 @@ void FUNC_001043(int32_t* obj)
     int32_t& local_10 = thrust[0];
     int32_t& local_c = thrust[1];
     int32_t& local_8 = thrust[2];
-    if ((DATA_009046 & 2) != 0) {
+    // AndyJ DisableEnginesOffCombatVelocityFudge
+    if (!g_patchGates.DisableEnginesOffCombatVelocityFudge && (DATA_009046 & 2) != 0) {
         int32_t iVar1 = obj[0x23] - (int32_t)DATA_008839;
         int32_t iVar2 = obj[0x24] - (int32_t)DATA_008840;
         int32_t iVar3 = obj[0x25] - (int32_t)DATA_008841;
@@ -19147,7 +19307,19 @@ int32_t FUNC_001098(int32_t param_1)
                            *(int32_t*)(intptr_t)(iVar1 + 0x10) >> 16,
                            *(int32_t*)(intptr_t)(iVar1 + 0x14) >> 16};
     ((void(*)(int32_t, int32_t*))(intptr_t)DATA_007746)(iVar1, local_14);
-    FUNC_000250();
+    // AndyJ FixEscapePodThrusters (AJ v1.11 changelog), ffed3daj 0x43b71b:
+    // cmpb $0,gate; je -> call 0x4124e4 (FUNC_000250, ffe.asm L80639, the flag-off path);
+    // else call 0x436e52 = FUNC_000999, the stock FFE new-ship refresh (event 0xb).
+    // FUNC_000999 sets DATA_008935..8940 (thruster caches) = sign-extended new ship
+    // +0xbc..+0xc6 (the fix: FFE left the previous ship's thrusts). It also sets
+    // DATA_008923 = DATA_008924 = 500, the date fields DATA_008925 = DATA_008926 =
+    // DATA_008807, DATA_009086 = (int16)specs+0x10 - 1 (overwrites the 0 stored above),
+    // reruns FUNC_000992, which zeroes the StowMaster hydrogen DATA_008901 and used mass
+    // DATA_008891 set above, and subtracts the drive mass from DATA_008889. These are
+    // AJ's bytes, ported as-is. FUNC_000999
+    // calls FUNC_000250 itself, so FUNC_000250 still runs once on both paths.
+    if (g_patchGates.FixEscapePodThrusters) FUNC_000999();
+    else FUNC_000250();
     FUNC_001120();
     FUNC_001906_SoundPlaySample(0x20);
     FUNC_001116();
@@ -19517,7 +19689,7 @@ void FUNC_001100(char param_1, uint32_t param_2, int32_t param_3)
 
 // FUNC_001101 — Remove target from targeting system
 void FUNC_001101(int param_1) {
-    if (param_1 == DATA_008874 || param_1 == (int)DATA_008875) {
+    if (param_1 == DATA_008874 || param_1 == (int32_t)(int8_t)DATA_008875) {
         FUNC_001097(0x98c2, -1);
     }
     if (param_1 == DATA_008874) {
@@ -19528,7 +19700,11 @@ void FUNC_001101(int param_1) {
             FUNC_000048(1, 0, 0xe);
         }
     }
-    if (param_1 == (int)DATA_008875) {
+    // ffe.asm L81559: movsx eax,byte [esi+0xed] -- the stored combat-target slot
+    // sign-extends, so DATA_008875 >= 0x80 can never equal a 0..255 param_1. The
+    // declaration is uint8_t& (data_globals.h:1109); the same global is already read
+    // sign-extended at FUNC_001059 (line 18646), FUNC_001063 (18696) and FUNC_001096 (19222).
+    if (param_1 == (int32_t)(int8_t)DATA_008875) {
         DATA_008875 = 0;
     }
 }
@@ -20146,7 +20322,10 @@ void FUNC_001120(void) {
     FUNC_000262_ConsoleSetButtonImage(0x19, 1);
 }
 
-// FUNC_001121 — AI speed computation: normalize input, scale by volume, multiply by delta (ASM-first)
+// FUNC_001121 (ffe.asm L82783-82817) — FUNC_001037's set-speed step: normalise the speed (up to 5
+// doublings; 0x7ffeffff once bit 31 is set), (x >> 16) + 1, times DATA_007690 / 16 once the hold
+// count's low byte exceeds 0x10 (cap 0x7fff), imul DATA_009122 (real frame time); eax = low dword >> 6
+// (only the low dword is shifted, ffe.asm L82814-82815), edx = high dword.
 uint64_t FUNC_001121(uint32_t param_1)
 {
     uint32_t uVar1 = param_1;
@@ -20164,7 +20343,7 @@ uint64_t FUNC_001121(uint32_t param_1)
         uVar1 = 0x7fff;
     }
     int64_t result = (int64_t)(int32_t)uVar1 * (int64_t)(int32_t)DATA_009122;
-    return (uint64_t)(uint32_t)(result >> 6) | ((uint64_t)(uint32_t)(result >> 32) << 32);
+    return (uint64_t)((uint32_t)result >> 6) | ((uint64_t)(uint32_t)(result >> 32) << 32);
 }
 
 // FUNC_001122 — AI evade maneuver compute
@@ -20198,6 +20377,7 @@ void FUNC_001124(void) {
 // FUNC_001125 — Mark matching combat-log entries hostile + UI/sound ping
 void FUNC_001125(void)
 {
+    const bool ajPhoto = g_patchGates.PhotoMissionGradingFix;
     uint8_t* entry = DATA_009085;
     for (int32_t i = static_cast<int32_t>(DATA_009084); i > 0; --i) {
         uint8_t kind = entry[4] & 0xf;
@@ -20209,7 +20389,16 @@ void FUNC_001125(void)
                       static_cast<int32_t>(static_cast<int8_t>(entry[0x1a])), DATA_009133)
                 : FUNC_001532(static_cast<int32_t>(static_cast<int8_t>(entry[0x1a])),
                               DATA_009133);
-            if (found && *reinterpret_cast<int8_t*>(found + 0x88) <= 0xd) {
+            // AndyJ v1.17 beta 1 changelog: PhotoMissionGradingFix (ffed3daj 0x43cff5 movzbl 0x88(%eax),%edx; cmp $0xd,%edx / 0x43d005 movzbl 0x1b(%ebx),%ecx; cmp %ecx,%edx)
+            if (ajPhoto) {
+                if (found && *reinterpret_cast<uint8_t*>(found + 0x88) <= 0xd) {
+                    entry[5] = 0xff;
+                    uint8_t lvl = *reinterpret_cast<uint8_t*>(found + 0x88);
+                    if (lvl <= entry[0x1b]) {
+                        entry[0x1b] = lvl;
+                    }
+                }
+            } else if (found && *reinterpret_cast<int8_t*>(found + 0x88) <= 0xd) {
                 entry[5] = 0xff;
                 int8_t lvl = *reinterpret_cast<int8_t*>(found + 0x88);
                 if (lvl <= static_cast<int8_t>(entry[0x1b])) {
@@ -29918,6 +30107,8 @@ void FUNC_001776(intptr_t param_1, intptr_t param_2) {
         }
         turret = true;
     }
+    // AndyJ ForceGreenThargoidLasers
+    if (IsThargoidGreenLaser(*(uint32_t*)(obj + 0x82), obj[0x87])) gun = 0xd5;
     *(uint32_t*)(obj + 0xa4) = gun;
     // [ebp-0x16c]: one 64-bit vector, lo/hi dword pairs.
     int32_t off[6];
@@ -38310,10 +38501,15 @@ static bool InstallMissionImage() {
         const uint32_t v = base + r.target;
         std::memcpy(img + r.at, &v, 4);
     }
+    ApplyRockworthMessageFix(img, kMissionImageSize);  // Rockworth fix, no-op unless RockworthMessageFix
+    ApplyHitchhikerMessageFix(img, kMissionImageSize);  // AndyJ v1.17 beta 2 changelog, no-op unless HitchhikerMessageFix
     std::memcpy(DATA_001697, img + kMissionTableOffset, sizeof(DATA_001697));
     s_missionImage = img;
     return true;
 }
+
+// test accessor (mission-image fixes)
+const uint8_t* InstalledMissionImage() { return InstallMissionImage() ? s_missionImage : nullptr; }
 
 // ASM link address of a pointer into the mission image (for the VM trace).
 static uint32_t MissionLinkAddr(intptr_t p) {
@@ -39576,7 +39772,8 @@ intptr_t FUNC_000234(int8_t param_1)
 void FUNC_000235(intptr_t param_1) {
     const int8_t lod = *(int8_t*)(param_1 + 0x88);
     if (*(int8_t*)(param_1 + 0x87) == 0x0b) {
-        if (*(int8_t*)(param_1 + 0x118) == 0x0e && lod <= static_cast<int8_t>(DATA_009098)) {
+        // AndyJ police-type site 1: 0xf4 police (PoliceType0xF4)
+        if (IsPoliceType(*(uint8_t*)(param_1 + 0x118)) && lod <= static_cast<int8_t>(DATA_009098)) {
             DATA_009100 = *(uint8_t*)(param_1 + 0x86);
             DATA_009098 = static_cast<uint8_t>(lod);
         }
@@ -41153,8 +41350,12 @@ void FUNC_000298(void) {
                 if (DATA_009083 != 0) {
                     DATA_008802 = piVar3[1];
                     DATA_008803 = (DATA_008802 << 0x10) | (DATA_008802 >> 0x10);
-                    int32_t iVar2 = FUNC_000297(uVar4 & 1,
-                        *(uint32_t*)(intptr_t)(DATA_005117 + ((int32_t)*(int8_t*)(intptr_t)((intptr_t)piVar3 - 2) >> 4 & 7) * 4),
+                    // AndyJ v1.17 beta 2 changelog: FixMilitaryBaseCreation (ffed3daj 0x415166-0x415179, ffe.asm L23846):
+                    // base side from the contract type's parity (record byte +4 & 0xf = uVar1, AJ re-reads [ebx-2]
+                    // & 0xf, same byte) instead of the roster slot's (ESI). Even type -> 0 '+', odd -> 1 '*': the
+                    // base's defence ships then oppose the issuing navy. Flag off: original `uVar4 & 1`.
+                    int32_t iVar2 = FUNC_000297((g_patchGates.FixMilitaryBaseCreation ? uVar1 : uVar4) & 1,
+                        DATA_005117[((int32_t)*(int8_t*)(intptr_t)((intptr_t)piVar3 - 2) >> 4) & 7],  // ffe.asm L23828 [eax*4+DATA_005117]: element idx
                         (int32_t)(int8_t)DATA_009083, DATA_008802 & 0xf, DATA_008803);
                     *(uint8_t*)(intptr_t)(piVar3 + 5) = *(uint8_t*)(intptr_t)(iVar2 + 0x86);
                     *(uint8_t*)(intptr_t)((intptr_t)piVar3 + 0x15) = 0xff;
@@ -41248,7 +41449,8 @@ uint32_t FUNC_000300(void) {
                 } else if (bVar2 < 5) {
                     local_1c = *(int32_t*)(__dest + 0x12) * 10;
                     DATA_008888 = DATA_008888 + local_1c;
-                    if ((int8_t)__dest[0x1b] < 11) {
+                    // AndyJ v1.17 beta 1 changelog: PhotoMissionGradingFix (ffed3daj 0x415363 movzbl 0x1b(%esi),%ecx; cmp $0xa,%ecx)
+                    if (g_patchGates.PhotoMissionGradingFix ? (__dest[0x1b] < 11) : ((int8_t)__dest[0x1b] < 11)) {
                         local_5 = 20;
                         local_c = 0x9c2e;
                     } else {
@@ -41289,6 +41491,24 @@ uint32_t FUNC_000300(void) {
         FUNC_000349(local_60);
 
         if (bVar2 != 0) {
+            // AndyJ v1.17 beta 1 changelog: PhotoMissionGradingFix (ffed3daj 0x415467-0x4154b4: navy byte in its own local,
+            // outcome grade kept, +1 medal on msg 0x9c2e, navy 10 -> FUNC_000304, navy > 10 -> FUNC_000305)
+            if (g_patchGates.PhotoMissionGradingFix) {
+                const int8_t navy = DATA_005119[(int8_t)bVar2];
+                int iVar1 = -1;                       // failure keeps -1 (FUNC_000307 skips it; AJ b1 crash)
+                if (local_5 >= 0) {
+                    iVar1 = (int)DATA_005120[(int8_t)bVar2];
+                    if (local_c == 0x9c2e) iVar1 = iVar1 + 1;
+                }
+                int32_t local_10 = 0;
+                if (navy == 10) {
+                    FUNC_000304(local_5, (int32_t*)&local_10, iVar1);
+                } else if (navy > 10) {
+                    FUNC_000305(local_5, (int32_t*)&local_10, iVar1);
+                }
+                FUNC_000148(0x19, 0);
+                return 1;
+            }
             int iVar1 = -1;
             if (local_5 >= 0) {
                 local_5 = DATA_005119[(int8_t)bVar2];
@@ -41638,6 +41858,7 @@ void FUNC_000320(uint8_t param_1) {
         DATA_008640 = 0;
         DATA_008641 = 0;
         DATA_009067 = 0;
+        s_aj899f6d = 0;  // AJ 0x416833
         DATA_005315 = 1;
         return;
     }
@@ -41676,6 +41897,7 @@ void FUNC_000323(void) {
     // FUNC_000349 record (ffe.asm 25904-26005): 12 dwords at ebp-0x30
     int local_34[12] = {};
     DATA_009067 = 0;
+    s_aj899f6d = 0;  // AJ 0x4168e5
     FUNC_000359();
     if (DATA_008996 != 4 && *(int32_t*)(intptr_t)(DATA_008862 + 0x82) != 0x45) {
         if (DATA_008995 < 0xb3) iVar1 = 10;
@@ -41707,6 +41929,7 @@ void FUNC_000324(void) {
     int local_34[12] = {};
     if (DATA_008870 == '*' || DATA_008870 == '0') {
         DATA_009067 = 0;
+        s_aj899f6d = 0;  // AJ 0x4169ee
         if (DATA_008995 < 0xb3) iVar1 = 5;
         else if (DATA_008995 < 0xcc) iVar1 = 10;
         else if (DATA_008995 < 0xee) iVar1 = 0x14;
@@ -41717,7 +41940,8 @@ void FUNC_000324(void) {
                 (&DATA_009095)[DATA_008996] = (&DATA_009095)[DATA_008996] - iVar1;
             }
             FUNC_000048(10, 0, DATA_008996);
-            local_34[0] = 0x9955;
+            // AndyJ v1.08 changelog: BerthingChargeMessageFix (ffed3daj 0x416aa3 movl $0x9956)
+            local_34[0] = g_patchGates.BerthingChargeMessageFix ? 0x9956 : 0x9955;
         } else {
             DATA_008888 = DATA_008888 - iVar1;
             local_34[0] = 0x9957;
@@ -42207,10 +42431,10 @@ void FUNC_000354(uint32_t param_1)
 // Adds param_1 to DATA_009050, checks DATA_008692 + result <= DATA_009051.
 // Returns 0 on success (updated), 1 on bounds violation.
 uint32_t FUNC_000355(int param_1) {
-    if (!DATA_009050 && !DATA_008692 && !DATA_009051) return 0;
     param_1 = param_1 + DATA_009050;
     if ((-1 < param_1) && ((int32_t)DATA_008692 + param_1 <= DATA_009051)) {
         DATA_009050 = param_1;
+        s_aj899f6d = param_1;  // AJ 0x417b6a
         return 0;
     }
     return 1;
@@ -42428,7 +42652,8 @@ void FUNC_000369(intptr_t param_1)
     int8_t cVar1 = *(int8_t*)(iVar2 + 0x118);
     if (*(int8_t*)(iVar2 + 0x87) != 11) return;
     if ((cVar1 != 1) && (cVar1 != 13)) {
-        if (cVar1 == 14) {
+        // AndyJ police-type site 2: 0xf4 police (PoliceType0xF4)
+        if (IsPoliceType(static_cast<uint8_t>(cVar1))) {
             FUNC_000374(iVar2);
             return;
         }
@@ -42485,7 +42710,7 @@ void FUNC_000375(uint32_t* param_1) {
     int8_t cVar1 = *(int8_t*)(intptr_t)(iVar2 + 0x118);
     if (cVar1 == -5 || cVar1 == 0x0c) {
         FUNC_000373(iVar2);
-    } else if (cVar1 == 0x0e) {
+    } else if (IsPoliceType(static_cast<uint8_t>(cVar1))) {  // AndyJ police-type site 3: 0xf4 police (PoliceType0xF4)
         FUNC_000374(iVar2);
     } else if (*(int8_t*)(intptr_t)(iVar2 + 0x100) == 0) {
         FUNC_000376(iVar2);
@@ -44052,6 +44277,7 @@ void FUNC_000490(intptr_t param_1) {
     DATA_009057 = 10;
     DATA_009052 = 0x9908;
     DATA_009063 = 2;
+    s_aj899f6d = 0;  // AJ 0x41b311
     uint32_t val = *(uint32_t*)(intptr_t)(DATA_008862 + 0xA0);
     DATA_009056 = (val << 8) | (val >> 0x18);
     FUNC_000492(param_1);
@@ -44059,6 +44285,7 @@ void FUNC_000490(intptr_t param_1) {
 
 // FUNC_000491 — Set display state from mission data
 void FUNC_000491(intptr_t param_1) {
+    s_aj899f6d = 0;  // AJ 0x41b344
     DATA_009057 = 0x0b;
     DATA_009052 = 0x9909;
     DATA_009063 = 1;
@@ -44214,6 +44441,12 @@ void FUNC_000499(uint32_t* param_1) {
 
 // FUNC_000500 (15L) — FUNC_000500, FUNC_000353
 void FUNC_000500(intptr_t param_1) {
+    // AndyJ v1.17 beta 2 changelog: PhotographBBSFix (ffed3daj 0x41b7ef movl $0x9958,(%eax); call FUNC_000352)
+    if (g_patchGates.PhotographBBSFix) {
+        reinterpret_cast<uint32_t*>(param_1)[0] = 0x9958;
+        FUNC_000352(reinterpret_cast<uint32_t*>(param_1));
+        return;
+    }
     *(int32_t*)(param_1 + 0x2c) = 0x9958;
     FUNC_000353((uint32_t*)param_1);
 }
@@ -44474,7 +44707,26 @@ void FUNC_000493(int32_t* param_1) {
     }
     FUNC_000034(0, 3);
     FUNC_000034(0, 0);
-    param_1[0] = DATA_009051 == 0 ? 0x990b : 0x990a;
+    // AndyJ RememberMilitaryBoardIdx (AJ v1.11 changelog; cfg 0x7a39d5 case 6,
+    // gate 0x7a5cfe, sole reader AJ 0x41b442 in fn 0x41b3b2). FUNC_000342 above zeroed
+    // DATA_009050 (the NASM reset); with the flag on, restore the index last stored by
+    // FUNC_000355 into AJ's bss dword 0x899f6d (s_aj899f6d). Clamp exactly as AJ's bytes
+    // (0x41b450..0x41b472): idx > count -> count; idx < 0 -> 1; else idx as-is
+    // (idx == count kept). count = DATA_009051 before the 0x983f trailer row.
+    // The s_aj899f6d writes (here and in FUNC_000320/323/324/355/490/491/998) are AJ's
+    // ungated stores; nothing but this gated block reads the static.
+    if (DATA_009051 == 0) {
+        param_1[0] = 0x990b;
+        s_aj899f6d = 0;  // AJ 0x41b43b, ungated
+    } else {
+        if (g_patchGates.RememberMilitaryBoardIdx) {
+            int32_t idx = s_aj899f6d;
+            if (idx > (int32_t)DATA_009051) { idx = (int32_t)DATA_009051; s_aj899f6d = idx; }
+            else if (idx < 0) { idx = 1; s_aj899f6d = idx; }
+            DATA_009050 = idx;
+        }
+        param_1[0] = 0x990a;
+    }
     FUNC_000352(reinterpret_cast<uint32_t*>(param_1));
     FUNC_000348(0x983f, reinterpret_cast<uint32_t*>(param_1));
     FUNC_000494();
@@ -47265,6 +47517,9 @@ uint32_t FUNC_000942(int param_1,int param_2) {
                      *(uint8_t*)(intptr_t)(param_1 + 0x87), param_2, __builtin_return_address(0));
     auto* object = reinterpret_cast<uint8_t*>(static_cast<intptr_t>(param_1));
     if (param_2 != 0 && param_2 == DATA_008857) {
+        // AndyJ FixTargetLostMessageTiming
+        if (g_patchGates.FixTargetLostMessageTiming)
+            FUNC_001101(static_cast<int>(object[0x86]));   // xor eax,eax; mov al,[esi+0x86]
         if (*reinterpret_cast<int8_t*>(object + 0x118) == -5 &&
             *reinterpret_cast<int32_t*>(object + 0x11a) != 0 &&
             DATA_008861 &&
@@ -48216,6 +48471,35 @@ void FUNC_SetupCombatVelocity(void) {
     }
 }
 
+// linux/linuxdir.c:105 DirMakeAVIName, inlined. The port does not link
+// linuxdir.c and never calls DirInit, so pDirAVIPath ("data", from cfg [DIR]/AVIPath)
+// has to be applied here. Probing with fopen "rb" rather than access(R_OK) matches
+// exactly what FUNC_extravideo does next, and keeps this free of POSIX-only headers.
+void MakeAVIName(char* buf, size_t bufSize, const char* stub)
+{
+    if (buf == nullptr || bufSize == 0) return;
+    if (stub == nullptr || stub[0] == 0) { buf[0] = 0; return; }
+
+    std::snprintf(buf, bufSize, "data/%s.avi", stub);
+
+    // The ASM runs from FFE_DIR where data/ sits next to the exe; the port usually runs
+    // from the repo root, where it does not. Try cwd first so an FFE_DIR-style layout
+    // behaves byte-identically, then fall back (same order as the R1244 music resolver).
+    if (std::FILE* probe = std::fopen(buf, "rb")) {
+        std::fclose(probe);
+        return;
+    }
+    const char* ffe = std::getenv("FFE_DIR");
+    if (ffe && ffe[0]) {
+        char cand[512];
+        std::snprintf(cand, sizeof(cand), "%s/data/%s.avi", ffe, stub);
+        if (std::FILE* alt = std::fopen(cand, "rb")) {
+            std::fclose(alt);
+            std::snprintf(buf, bufSize, "%s", cand);
+        }
+    }
+}
+
 // FUNC_extravideo — Open AVI/extra video file and init decode state (ffe.asm:13844)
 bool FUNC_extravideo(char *param_1, int16_t *param_2)
 {
@@ -48473,6 +48757,13 @@ void FUNC_000749(int32_t param_1) {
     iVar1 = Sin16(uVar2 + 0x4000);
     *(int16_t*)(intptr_t)(param_1 + 0x104) = (int16_t)(iVar1 >> 5);
     *(uint16_t*)(intptr_t)(param_1 + 0x106) = (uint16_t)(DATA_008820 >> 0x16);
+    // AndyJ ExtendInterceptionDistance (x8, 16-bit wrap like AJ's mov [f],ax)
+    if (g_patchGates.ExtendInterceptionDistance) {
+        for (int off : {0x102, 0x104, 0x106}) {
+            uint16_t* f = (uint16_t*)(intptr_t)(param_1 + off);
+            *f = static_cast<uint16_t>(*f << 3);
+        }
+    }
     *(uint8_t*)(intptr_t)(param_1 + 0xff) = 4; FUNC_000048(0x17, 0, *(uint8_t*)(intptr_t)(param_1 + 0x86));
 }
 
@@ -49388,7 +49679,8 @@ void FUNC_000770(int32_t param_1) {
 
 // FUNC_000783 — SetStateAndDispatch
 void FUNC_000783(int32_t param_1) {
-    if (*(int8_t*)(intptr_t)(param_1 + 0x118) == 0x0e) { DATA_008647 = 0; DATA_008646 &= 0xfe; }
+    // AndyJ police-type site 4: 0xf4 police (PoliceType0xF4)
+    if (IsPoliceType(*(uint8_t*)(intptr_t)(param_1 + 0x118))) { DATA_008647 = 0; DATA_008646 &= 0xfe; }
     FUNC_000762(param_1);
 }
 
@@ -49482,7 +49774,8 @@ void FUNC_000725(int32_t param_1, int32_t param_2, int32_t param_3) {
     ((void(*)(int32_t, int32_t, int32_t))(intptr_t)DATA_006153)(param_1, DATA_009133, DATA_009155);
     ((void(*)(int32_t, int32_t, int32_t, int32_t))(intptr_t)DATA_006143)(param_1, param_2, 1, param_2);
     ((void(*)(int32_t, int32_t))(intptr_t)DATA_006142)(param_1, param_2);
-    if ((DATA_009046 & 2) != 0) {
+    // AndyJ DisableAICombatVelocityFudge
+    if (!g_patchGates.DisableAICombatVelocityFudge && (DATA_009046 & 2) != 0) {
         FUNC_000726((int32_t*)(intptr_t)(param_1 + 0x8c), (int32_t*)(intptr_t)&DATA_008839, (uint32_t)param_2, 0x0d);
     }
     ((void(*)(int32_t, int32_t, int32_t))(intptr_t)DATA_007744)(param_1, param_3, param_2);
@@ -49531,6 +49824,14 @@ void FUNC_000718(int32_t param_1, int32_t param_2, int32_t param_3) {
 // FUNC_000721 — ProcessObject721
 void FUNC_000721(int32_t param_1, int32_t param_2) {
     if (!param_1 || !param_2) return;
+    // AndyJ EnhancedMissileLaunch (v1.15 beta 1 changelog), ffed3daj 0x42462e:
+    // no detonation on the missile's TARGET (+0xfe) while age +0x9e <= 5 (u16, jbe).
+    // The bytes test the target slot, not the launcher; the changelog/cfg text says
+    // "the ship that launched them". The original
+    // launcher (+0x100, age <= 2) test below still applies.
+    if (g_patchGates.EnhancedMissileLaunch &&
+        *(uint8_t*)(intptr_t)(param_2 + 0x86) == *(uint8_t*)(intptr_t)(param_1 + 0xfe) &&
+        *(uint16_t*)(intptr_t)(param_1 + 0x9e) <= 5) return;
     if (*(int8_t*)(intptr_t)(param_2 + 0x86) != *(int8_t*)(intptr_t)(param_1 + 0x100) ||
         *(uint16_t*)(intptr_t)(param_1 + 0x9e) > 2) {
         if (*(int32_t*)(intptr_t)(param_1 + 0x82) == 0x0d) {
@@ -49626,6 +49927,19 @@ void FUNC_000758(int32_t param_1) {
     if (f[6] > 4) {
         f[5] += 0x1108;
         ((void(*)(int, int*, int*))(intptr_t)DATA_006151)(param_1, &f[3], &f[0]);
+        // AndyJ EnhancedMissileLaunch, ffed3daj 0x4260ec-0x426122: on ticks 1-4 (signed jl,
+        // then unsigned ja; age already incremented) steer onto the target vector +0x108 with
+        // FUNC_000587 (AJ calls 0x41f0c3 directly) instead of FUNC_000586. Otherwise zero
+        // +0x112 (AJ movw $0,0x112(%eax); eax = FUNC_000599's return, which ffe.asm
+        // L40550-40619 never changes from [ebp+8] = the missile) and call FUNC_000586 as before.
+        if (g_patchGates.EnhancedMissileLaunch) {
+            const uint16_t age = *(uint16_t*)(intptr_t)(param_1 + 0x9e);
+            if ((int16_t)age >= 1 && age <= 4) {
+                FUNC_000587(reinterpret_cast<int32_t*>(static_cast<intptr_t>(param_1)));
+                return;
+            }
+            *(int16_t*)(intptr_t)(param_1 + 0x112) = 0;
+        }
         ((void(*)(int32_t))(intptr_t)DATA_006144)(param_1);
     } else {
         FUNC_000721(param_1, uVar1);
@@ -50779,12 +51093,11 @@ int32_t FUNC_000120(void) {
             ? ((int32_t(*)(uint32_t))(intptr_t)DATA_007217)(DATA_002322)
             : 0;
         const char* stub = DATA_002321[iVar2];
-        // DirMakeAVIName not linked in this build — inline equivalent
-        if (stub) {
-            std::snprintf(local_108, sizeof(local_108), "%s.avi", stub);
-        } else {
-            local_108[0] = 0;
-        }
+        // ffe.asm:13977 calls _DirMakeAVIName, which prefixes pDirAVIPath ("data"); the
+        // old inline substitute built "<stub>.avi" with no directory, so the file never
+        // resolved, FUNC_extravideo returned false and the whole video branch was dead.
+        // MakeAVIName reproduces the original name.
+        MakeAVIName(local_108, sizeof(local_108), stub);
         DATA_002321 = nullptr;
         DATA_008612 = 1;
         if (DATA_007672) ((void(*)())(intptr_t)DATA_007672)();
@@ -51171,6 +51484,30 @@ void FUNC_000713(int32_t param_1, int32_t param_2, int32_t param_3) {
     }
     FUNC_000714(param_1);
 }
+// AndyJ v1.15 beta 5 changelog: CargoScoopFix (ffed3daj 0x4241aa -> FUN_004e37e0 0x4e37e0-0x4e3889).
+// A tractor-scooped canister/flight recorder that is on screen in the forward 3D view at LOD 0
+// skips FUNC_000714's distance/cone checks. Inputs are FFE game state: DATA_008619 = focus module
+// (3 = 3D view, FUNC_001003), DATA_008872 = view mode (0 = forward), obj +0x88 LOD exponent,
+// +0x8a far-range flag, +0x98/+0x9a projected screen x/y (0x8000 = off screen), all written by
+// FUNC_001680. AJ's term order and widths: movzbl bytes, dword model, movzwl x <= 0x140, y < 0x8000.
+// The player argument AJ passes is unused. Caveat: in GPU-draw mode the projection is skipped
+// (game_loop.cpp), so +0x98/+0x9a can be stale.
+static bool CargoScoopFixVisible(int32_t obj)
+{
+    if (!g_patchGates.CargoScoopFix) return false;                                   // movzbl 0x7a5d03
+    const int32_t model = *reinterpret_cast<const int32_t*>(static_cast<intptr_t>(obj + 0x82));
+    if (model != 0x99 && model != 0x6a) return false;
+    if (static_cast<uint8_t>(DATA_008619) != 3) return false;                       // movzbl 0x7d3eb4
+    if (static_cast<uint8_t>(DATA_008872) != 0) return false;                       // movzbl 0x7e69e2
+    const uint8_t* const o = reinterpret_cast<const uint8_t*>(static_cast<intptr_t>(obj));
+    if (o[0x8a] != 0) return false;
+    if (o[0x88] != 0) return false;
+    uint16_t x, y;
+    memcpy(&x, o + 0x98, sizeof x);
+    memcpy(&y, o + 0x9a, sizeof y);
+    return x <= 0x140 && y < 0x8000;
+}
+
 void FUNC_000714(int32_t param_1) {
     if (!param_1 || !DATA_008861 || DATA_008870 == ',') return;
 
@@ -51185,7 +51522,7 @@ void FUNC_000714(int32_t param_1) {
             static_cast<intptr_t>(DATA_006141))(
             param_1, DATA_009133, &flags, &target, local_10, local_c, &local_7);
         if ((flags & 0x10) == 0) return;
-        if (target != DATA_008857) {
+        if (static_cast<int32_t>(static_cast<int8_t>(target)) != static_cast<int32_t>(DATA_008857)) {  // ffe.asm JUMP_002949: movsx byte vs dword [esi+0xc0]
             FUNC_000940(param_1);
             return;
         }
@@ -51200,6 +51537,7 @@ void FUNC_000714(int32_t param_1) {
                     static_cast<intptr_t>(param_1 + 0x57))) {
             return;
         }
+        if (CargoScoopFixVisible(param_1)) goto cargo_scoop_fix_jump_002950;  // AJ 0x4241aa: je 0x4242b0 (JUMP_002950)
         int32_t delta[6] = {};
         memcpy(delta,
                reinterpret_cast<void*>(static_cast<intptr_t>(param_1 + 0x3e)),
@@ -51229,6 +51567,7 @@ void FUNC_000714(int32_t param_1) {
         if (dot < 0x3fffffff) return;
     }
 
+    cargo_scoop_fix_jump_002950:  // ffe.asm JUMP_002950 (capacity check, then scoop)
     if (DATA_008891 >= DATA_008889) return;
     const int32_t objectType = *reinterpret_cast<int32_t*>(
         static_cast<intptr_t>(param_1 + 0x82));
@@ -52330,7 +52669,32 @@ void FUNC_000624(int32_t param_1, int32_t param_2, int32_t param_3, int32_t para
     }
 }
 
-// FUNC_000650 — ProcessObjectCommand: Complex command processing with vector math (4 deps)
+// AndyJ FixDockingRequests (AJ-new 0x4e35e0, thunk 0x402f40; called from FUNC_000650 at AJ
+// 0x422555, right after ffe.asm L44580; gate 0x7a5cff, cfg 0x7a39d6, case 7; v1.11 changelog).
+// Bays i = 0..(uint8_t)station[+0xce] inclusive: an occupant slot byte other than 0 (free) and 0xff
+// (FUNC_000994's reservation) is looked up via [DATA_007754](slot, [DATA_009133]) (= FUNC_001532),
+// and the bay byte is zeroed unless the object's model (LOW WORD of +0x82, zero-extended) is
+// 0x0e..0x47 and its name (+0x124) is non-empty. Nothing else is written. AJ also reads +0x86 and
+// +0x56 into dead locals and never reads its second argument (the int16 +0xce). Not a FUNC_ body.
+static void AjFreeInvalidDockingBays(intptr_t station)
+{
+    const int32_t last = *reinterpret_cast<const uint8_t*>(station + 0xce);  // mov dl,[ecx+0xce]
+    for (int32_t i = 0; i <= last; ++i) {                                     // jg exit: inclusive
+        uint8_t* bay = reinterpret_cast<uint8_t*>(station + 0xd0 + i);
+        const uint8_t slot = *bay;
+        if (slot == 0 || slot == 0xff) continue;
+        const intptr_t occ = ((intptr_t(*)(int32_t, intptr_t))(intptr_t)DATA_007754)(static_cast<int32_t>(slot), DATA_009133);  // call *0x78e2e5
+        const int32_t model = *reinterpret_cast<const uint16_t*>(occ + 0x82);  // movzwl
+        if (model >= 0x0e && model <= 0x47 && *reinterpret_cast<const char*>(occ + 0x124) != '\0')
+            continue;                                                         // valid ship: keep
+        *bay = 0;                                                             // movb $0,0xd0(%edx)
+    }
+}
+
+// FUNC_000650 (ffe.asm L44548, Pos 2c7c4) — claim a docking bay/pad on station param_1 for ship
+// slot param_2: scan bays +0xd0+i, i = (int16)+0xce .. 0 and take the first one met that is either the
+// ship's own (*param_4 = 0) or free (*param_4 = -1), so a ship can hold two bays. *param_5 = bay (DATA_008879 too for the player), param_3 =
+// int64 x3 approach/pad offset. Returns 0, or -1 (player request vetoed via script var 0x17, or no bay).
 int32_t FUNC_000650(int32_t param_1, int32_t param_2, int32_t* param_3,
                     int32_t* param_4, int32_t* param_5) {
     int32_t local_8 = 0;
@@ -52344,6 +52708,10 @@ int32_t FUNC_000650(int32_t param_1, int32_t param_2, int32_t* param_3,
 
     int32_t iVar1 = static_cast<int32_t>(
         *reinterpret_cast<int16_t*>(static_cast<intptr_t>(param_1) + 0xce));
+    // AndyJ FixDockingRequests (AJ 0x422555: push edx; push eax; call 0x402f40; pop eax; pop edx,
+    // after L44580): free bays held by non-ships before the scan. The helper leaves +0xce alone, so
+    // iVar1 is still AJ's restored edx. Off by default; flag read every call.
+    if (g_patchGates.FixDockingRequests) AjFreeInvalidDockingBays(static_cast<intptr_t>(param_1));
     char* pcVar2 = reinterpret_cast<char*>(
         static_cast<intptr_t>(param_1) + 0xd0 + iVar1);
     while (true) {
@@ -52582,7 +52950,8 @@ int32_t FUNC_000217_SysMenuPlayTime(void) {
     return 0;
 }
 
-// FUNC_000220_SysMenuStopTime — Stop time control (4 deps)
+// FUNC_000220_SysMenuStopTime (ffe.asm L18407-18427): stop time (DATA_009012/9013/9155 = 0, FUNC_000207
+// -> DATA_007706 = 0, DATA_009123 = 0) and light the pause button 0x25. Idempotent, not a toggle.
 void FUNC_000220_SysMenuStopTime(void) {
     DATA_009012 = 0; DATA_009013 = 0; DATA_009155 = 0;
     FUNC_000207_SysMenuUpdateAccel();
@@ -53636,7 +54005,7 @@ void FUNC_001009(uint32_t* param_1)
     }
 }
 
-// FUNC_001007 — Damage / combat state transition (Ghidra score 40)
+// FUNC_001007 — Docking handler (module 3 action 6): per-frame docking approach (state 2) / dock complete
 void FUNC_001007(intptr_t param_1)
 {
     if (!param_1) return;
@@ -53662,7 +54031,13 @@ void FUNC_001007(intptr_t param_1)
                 static_cast<intptr_t>(DATA_009133));
         }
         CallCallbackFromTable(0xb, 6, reinterpret_cast<void*>(param_1));
-        if (DATA_008861 &&
+        // AndyJ FixAutoPilotLanding (ffed3daj 0x4372f6, gate 0x7a5d00, cfg 0x7a39d7 case 8;
+        // AJ v1.11 changelog). AJ inserts, right after ffe.asm L74774:
+        //   cmpb $0,gate; je; cmpl $0x30d40,DATA_008867; jl 0x437335
+        // i.e. a SIGNED range < 200000 skips the FUNC_000589 attitude alignment below
+        // (ffe.asm L74775-74785) that turns the ship onto the pad. Flag read every frame.
+        const bool ajNoAlign = g_patchGates.FixAutoPilotLanding && DATA_008867 < 0x30d40;
+        if (!ajNoAlign && DATA_008861 &&
             DATA_008867 < (*reinterpret_cast<int32_t*>(DATA_008861 + 0x138) * 3) &&
             DATA_006147) {
             reinterpret_cast<void(*)(intptr_t, intptr_t, int32_t)>(DATA_006147)(
@@ -54845,6 +55220,18 @@ void Timer50HzCounters()
             DATA_KeyAccumTable[k] = static_cast<int32_t>(static_cast<uint32_t>(DATA_KeyAccumTable[k]) + 1u);
     if (DATA_007690 != 0) DATA_007690 = static_cast<int32_t>(static_cast<uint32_t>(DATA_007690) + 1u);
 }
+// AndyJ CheatEnabled (AJ [PATCHES] case 0x21, gate 0x3fe40ff; AJ cfg "CheatMode"). AJ 0x512f52-0x512fa3 sits
+// in AJ's own InputKeybReadStates (0x512650, thunk 0x401eec), which FUNC_001429_GuiReadAllInput calls at AJ
+// 0x43e73c (ffe.asm L85914), before that function's per-key state update: DIK 0x2e (C), 0x9d (right Ctrl) and
+// 0xb8 (right Alt) all down and keyTimes[0x2e] (AJ 0x4a10de8) < a fresh ms timer read (0x512f8a, unsigned
+// jae) -> cash DATA_008888 (AJ 0x7e6a0c, tenths of a credit) += 0x989680 ($1,000,000.0). Plain 32-bit add:
+// wraps, no clamp, no other write. The caller's C repeat time rate-limits it: press, +300 ms, then every 30 ms.
+// SDL-free and declared in patch_gates.h; src/platform/sdl_input.cpp passes the raw key states.
+void AndyJCheatKeyPoll(bool cDown, bool rCtrlDown, bool rAltDown, uint32_t cRepeatAt, uint32_t now)
+{
+    if (g_patchGates.CheatEnabled && cDown && rCtrlDown && rAltDown && cRepeatAt < now)
+        DATA_008888 = static_cast<int32_t>(static_cast<uint32_t>(DATA_008888) + 0x989680u);
+}
 // FUNC_001429_GuiReadAllInput (ffe.asm:85900). xmick / ymick are dwords: the
 // mouse driver stores into them, Alt + cursor keys step them by 4.
 void FUNC_001429_GuiReadAllInput(int32_t* xmick, int32_t* ymick)
@@ -54965,14 +55352,24 @@ uint32_t FUNC_001432_GuiProcessInput(void)
         const uint8_t press = static_cast<uint8_t>(~DATA_007710 & DATA_007708);
         DATA_007710 |= press;
         if (press != 0) {
+            // AndyJ NoClickRepeatDuringVideo (AJ 0x43eb1f, between L86270 and L86271; gate 0x7a5cf9, case 0xa;
+            // v1.06 changelog): latch this press's hold threshold, 0xffe while the AVI file DATA_002320
+            // (AJ 0x765528) is open, else 0x1a (AJ movw to 0x899f96).
+            if (g_patchGates.NoClickRepeatDuringVideo) {
+                if (DATA_002320 != 0) s_aj899f96 = 0xffe;
+                else s_aj899f96 = 0x1a;
+            }
             FUNC_001410_GuiSetLastActionInternal(static_cast<uint8_t>(action));
             DATA_009160 = static_cast<uint8_t>(DATA_009159);
             DATA_009159 = static_cast<uint8_t>(action);
             DATA_009162 = static_cast<uint8_t>(DATA_009161);
             DATA_009161 = 0;
             DATA_007705 = 1;
-        } else if (static_cast<int32_t>(DATA_007705) >= 0x1a) {
-            FUNC_001410_GuiSetLastActionInternal(static_cast<uint8_t>(action));
+        } else {
+            int32_t repeatAt = 0x1a;                                            // L86283 cmp dword [DATA_007705],byte +0x1a
+            if (g_patchGates.NoClickRepeatDuringVideo) repeatAt = s_aj899f96;  // AJ 0x43eb82 movswl 0x899f96
+            if (static_cast<int32_t>(DATA_007705) >= repeatAt)                  // jl: signed
+                FUNC_001410_GuiSetLastActionInternal(static_cast<uint8_t>(action));
         }
     }
     return static_cast<uint16_t>(px) | (static_cast<uint32_t>(static_cast<uint16_t>(py)) << 16);
@@ -57418,6 +57815,9 @@ const AsmLabelStorage* OracleLabelStorageTable(std::size_t* count)
     put("DATA_007136", DATA_007136, sizeof(DATA_007136));
     put("DATA_007137", DATA_007137, sizeof(DATA_007137));
     put("DATA_007138", DATA_007138, sizeof(DATA_007138));
+    put("DATA_007746", &DATA_007746, sizeof(DATA_007746));  // test-visible FUNC_001514 slot
+    put("AJ_899f6d", &s_aj899f6d, sizeof(s_aj899f6d));  // test-visible RememberMilitaryBoardIdx index
+    put("AJ_899f96", &s_aj899f96, sizeof(s_aj899f96));  // test-visible NoClickRepeatDuringVideo threshold
     put("DATA_008700", &DATA_008700, sizeof(DATA_008700));  // Task 4.158: FUNC_000578 guard probe
     put("DATA_008794", DATA_008794, 0x44);
     put("DATA_008795", DATA_008795, 0x44);

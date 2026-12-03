@@ -7,6 +7,7 @@
 #include "jjffe/data.h"
 #include "jjffe/ship_model.h"
 #include "jjffe/terrain_query.h"
+#include "jjffe/core/patch_gates.h"
 
 #include "data_blob.h"
 
@@ -838,7 +839,17 @@ struct Gen {
         ++d8847;
         int k = 0;
         for (;;) {
-            const uint32_t c = RdU32(OFFSET_DATA_007121 + k * 4);
+            uint32_t c = RdU32(OFFSET_DATA_007121 + k * 4);
+            // AndyJ BetaLyraeFix (pre-release (2013-03-27) changelog "crash when jumping to Beta Lyrae",
+            // applier case 1, cfg byte 0x7a2763, no gate reader in AJ). AndyJ writes 0
+            // over DATA_007121+0x58 (mass[22], blob 0x16efbb) so the scan stops at k = 22.
+            // The mass table has 24 rows but every table it indexes with the same k has 23
+            // (DATA_007119/007120/007122/007123/007124/007125), so with mass == 0xffffffff
+            // the loop reaches k = 23 and each attribute read runs one dword into the next
+            // table; the callback slot then holds DATA_007126[0] == 0x1234, which ffe.asm
+            // L65309 executes as `call near [ebp-0x8]`. Emulated as a read override so the
+            // blob is never written, matching the 5A atmosphere-fix pattern.
+            if (g_patchGates.BetaLyraeFix && k == 22) c = 0;
             if (c == 0 || c > mass) break;
             ++k;
         }
@@ -848,6 +859,14 @@ struct Gen {
         r.temperature = RdU16(OFFSET_DATA_007123 + k * 4);
         r.modelIndex = RdU16(OFFSET_DATA_007120 + k * 4);
         const uint16_t ret = RdU16(OFFSET_DATA_007122 + k * 4);
+        // Deliberate, documented deviation from NASM: the ASM uses this slot
+        // as a code pointer (ffe.asm L65300 `cmp [ebp-0x8],0` guard, L65309 `call near
+        // [ebp-0x8]`), and at k = 23 that pointer is DATA_007126[0] == 0x1234 -> access
+        // violation. kBracketFn is a fixed 23-entry array of BodyFn enumerators, so
+        // dropping this bound would be out-of-bounds UB rather than a faithful read; the
+        // blob's pointers are zeroed anyway, so no ported value corresponds to 0x1234.
+        // The original crash is therefore NOT reproduced. With BetaLyraeFix on, k never
+        // reaches 23 and the fallback is not taken.
         const BodyFn fn = (k < 23) ? kBracketFn[k] : BodyFn::kNone;
 
         const char* sp183 = reinterpret_cast<const char*>(Blob() + OFFSET_DATA_007183);

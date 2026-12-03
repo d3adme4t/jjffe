@@ -1,6 +1,7 @@
 // FUNC_000574 terrain-height query chain (ffe.asm 36511-39135), LP64-safe.
 #include "jjffe/terrain_query.h"
 
+#include "jjffe/core/patch_gates.h"
 #include "jjffe/planet_render.h"
 #include "jjffe/ship_model.h"
 
@@ -307,12 +308,37 @@ static int8_t FUNC_000580(uint8_t* out, const CollisionCtx& c, uint32_t model, u
     return FUNC_000582(out, s, prog, parent, radius);
 }
 
+// Byte 1 of model `model`'s +0x34 collision program (the first command's flags byte), or nullptr.
+static const uint8_t* AtmosphereFlagsByte(int32_t model)
+{
+    const ShipModel* md = GetShipModel(model);
+    if (!md) return nullptr;
+    const uint8_t* prog = ModelPtr(md->collisionDataOffset);
+    if (!prog) return nullptr;
+    return prog + 1;
+}
+
+// AndyJ FixPlanet119_RemoveAtmosphere / FixPlanet121_AddAtmosphere / FixPlanet124_AddAtmosphere ([PATCHES] cases
+// 0xe/0xf/0x10; AJ changelog v1.15b6 L362-369). AJ's applier (FFED3DAJ 0x4e2871-0x4e297f) rewrites byte 1 of models
+// 0x77/0x79/0x7c's +0x34 collision program (DATA_003114/003122/003134, blob 146691/147967/148857): the first
+// command's flags, whose bit 0 is "inside the atmosphere" (DATA_008697 -> DATA_008696 -> DATA_008934: FUNC_001014
+// heat/drag, FUNC_001034 cargo). The port overrides the read here instead of patching the shared blob, keyed
+// on the byte's address, with AJ's value guards; flag off returns the raw byte.
+uint8_t AndyJCollisionCmdFlags(const uint8_t* at)
+{
+    uint8_t f = *at;
+    if (g_patchGates.FixPlanet119_RemoveAtmosphere && at == AtmosphereFlagsByte(0x77) && f == 0x83) f = 0x82;
+    if (g_patchGates.FixPlanet121_AddAtmosphere && at == AtmosphereFlagsByte(0x79) && f == 0x82) f = 0x83;
+    if (g_patchGates.FixPlanet124_AddAtmosphere && at == AtmosphereFlagsByte(0x7c) && f == 0x82) f = 0x83;
+    return f;
+}
+
 // FUNC_000582 (ffe.asm 38701-38977): collision bytecode walk.
 static int8_t FUNC_000582(uint8_t* out, const CollisionCtx& c, const uint8_t* p, PhysObj* parent, int32_t radius)
 {
     uint8_t bl = *p++;
     while (bl != 0) {
-        const uint8_t flags = *p++;
+        const uint8_t flags = AndyJCollisionCmdFlags(p++);  // AndyJ read override, off = *p
         bool skip = false;
         if (bl & 0x20) {
             const uint8_t idx = *p++;

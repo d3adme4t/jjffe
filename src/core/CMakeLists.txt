@@ -25,6 +25,8 @@ add_library(jjffe_core
     sha256.cpp
     job_trace.c
     vertex_trace.c
+    patch_gates.cpp
+    ${CMAKE_SOURCE_DIR}/ffecfg.c
 )
 
 # Allow implicit pointer/integer conversions (decompiled code has many)
@@ -37,4 +39,5 @@ set_source_files_properties(core.cpp PROPERTIES COMPILE_OPTIONS "-O0;-Wno-narrow
 target_include_directories(jjffe_core PUBLIC
     ${CMAKE_SOURCE_DIR}/include
     ${CMAKE_SOURCE_DIR}/data_blob
+    ${CMAKE_SOURCE_DIR}  # For ffecfg.h in root directory
 )

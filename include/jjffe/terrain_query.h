@@ -50,6 +50,12 @@ int TerrainQueryFunc576(PhysObj* obj, PhysObj* parent, const int64_t base[3], Te
 void TerrainQueryLoadLabels(TerrainQueryState* io);
 void TerrainQueryStoreLabels(const TerrainQueryState& io);
 
+// AndyJ FixPlanet119_RemoveAtmosphere / FixPlanet121_AddAtmosphere / FixPlanet124_AddAtmosphere ([PATCHES]
+// cases 0xe/0xf/0x10): FUNC_000582's read of a collision command's flags byte. Returns *at, except byte 1 of
+// model 0x77/0x79/0x7c's +0x34 program (the first command's flags; bit 0 = inside the atmosphere) while that
+// model's gate is on: 0x83 -> 0x82 / 0x82 -> 0x83 / 0x82 -> 0x83. Defined in terrain_query.cpp.
+uint8_t AndyJCollisionCmdFlags(const uint8_t* at);
+
 uint32_t TerrainQueryUnported();
 void TerrainQueryResetUnported();
 

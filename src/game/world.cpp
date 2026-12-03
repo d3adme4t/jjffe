@@ -1,6 +1,7 @@
 #include "jjffe/world.h"
 
 #include "jjffe/core/gameplay.h"
+#include "jjffe/core/patch_gates.h"
 #include "jjffe/data.h"
 #include "jjffe/data_loader.h"
 #include "jjffe/math.h"
@@ -398,6 +399,27 @@ static bool OrbitUsesClock()
     return s_on;
 }
 
+// AndyJ ForcePlanetRotation, world-scaffold mirror of AjForcePlanetRotationBody (core.cpp; AJ 0x4e3340).
+// Same model test on the +0x82 word. The parent is g_worldSys[idx].parentIndex (1-based, 0 = none),
+// the convention RefreshGlobalPositions uses. Port-only deviation from AJ 0x4e3340 (AJ reads +0x56; in the scaffold
+// Sol is index 0, so +0x56 == 0 for its planets). In the Gateway range parentIndex-1 == +0x56, so it agrees with AJ.
+// Also port-only: a PhysObj outside g_worldPhys has no parent info, so 0x75..0x7c is false there.
+static bool WorldForceRotationBody(const PhysObj* p)
+{
+    const int32_t m = PhysObjGetU16(p, 0x82);
+    if (m < 0x75 || m > 0x89) return false;
+    if (m >= 0x7d) return true;
+    const uintptr_t a = reinterpret_cast<uintptr_t>(p);
+    const uintptr_t b = reinterpret_cast<uintptr_t>(g_worldPhys);
+    if (a < b || (a - b) % sizeof(PhysObj) != 0) return false;
+    const uintptr_t idx = (a - b) / sizeof(PhysObj);
+    if (idx >= static_cast<uintptr_t>(g_worldCount)) return false;
+    const int parentIdx = g_worldSys[idx].parentIndex;
+    if (parentIdx == 0 || parentIdx > g_worldCount) return false;
+    const int32_t pm = PhysObjGetU16(&g_worldPhys[parentIdx - 1], 0x82);
+    return pm >= 0x8a && pm <= 0x94;
+}
+
 // Advance one orbital body from its stored time (+0xa8/+0xac) to
 // (timeLo,timeHi). Law measured on the ASM (scratch/worldgen/findings_r1.md):
 // delta_angle = 8 * angVel * delta_time, exact mod 2^64 via FUNC_001510.
@@ -449,7 +471,9 @@ void WorldOrbitAdvanceBody(PhysObj* p, uint32_t timeLo, uint32_t timeHi)
         const char* e = std::getenv("JJFFE_PRE1139_SPIN");
         return e && e[0] == '1';
     }();
-    const int8_t spinShift = static_cast<int8_t>(p->raw[0xc8]);
+    int8_t spinShift = static_cast<int8_t>(p->raw[0xc8]);
+    // AndyJ ForcePlanetRotation (AJ 0x42d52a; see FUNC_000866): spin shift 0 -> 1, never stored to +0xc8.
+    if (g_patchGates.ForcePlanetRotation && spinShift == 0 && WorldForceRotationBody(p)) spinShift = 1;
     if (spinShift != 0 && !s_noSpin) {
         uint32_t was = oldLo;
         uint32_t now = timeLo;

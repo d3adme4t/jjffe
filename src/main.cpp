@@ -19,6 +19,7 @@
 #include "jjffe/core/engine.h"
 #include "jjffe/core/gameplay.h"
 #include "jjffe/core/sound_callback.h"
+#include "jjffe/core/patch_gates.h"
 #include "data_blob.h"
 #include <cstdio>
 #include <cstdlib>
@@ -102,6 +103,48 @@ std::string FindDataBlobPath(const char* argv0)
     return {};
 }
 
+// jjffe.cfg lookup for PatchGates. cwd comes first for parity with the ASM,
+// which opens 'jjffe.cfg' relative to cwd (linux/ffelnx.asm pTmCfgFile).
+// Then the game root containing data_blob/, then beside the binary.
+// DirnameOf returns "" for a path with no slash; that means cwd (".").
+std::string FindConfigPath(const char* argv0, const std::string& dataBlobPath)
+{
+    static const char kCfgName[] = "jjffe.cfg";
+    if (FileReadable(kCfgName)) return kCfgName;
+
+    if (!dataBlobPath.empty()) {
+        std::string blobDir = DirnameOf(dataBlobPath.c_str());   // .../data_blob
+        if (blobDir.empty()) blobDir = ".";
+        std::string root = DirnameOf(blobDir.c_str());           // game root
+        if (root.empty()) root = ".";
+        const std::string cand = root + "/" + kCfgName;
+        if (FileReadable(cand.c_str())) return cand;
+    }
+
+    std::string found;
+    auto tryBeside = [&](const std::string& dir) {
+        if (dir.empty()) return false;
+        const std::string c1 = dir + "/" + kCfgName;
+        if (FileReadable(c1.c_str())) { found = c1; return true; }
+        const std::string c2 = dir + "/../" + kCfgName;
+        if (FileReadable(c2.c_str())) { found = c2; return true; }
+        return false;
+    };
+
+    if (argv0 && tryBeside(DirnameOf(argv0))) return found;
+
+#if defined(__linux__)
+    char exe[PATH_MAX];
+    const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+    if (n > 0) {
+        exe[n] = '\0';
+        if (tryBeside(DirnameOf(exe))) return found;
+    }
+#endif
+    // Nothing readable: Load() warns and leaves every patch OFF.
+    return kCfgName;
+}
+
 } // namespace
 
 int main(int argc, char* argv[])
@@ -174,6 +217,11 @@ int main(int argc, char* argv[])
     } else {
         printf("Data blob path: %s\n", dataPath.c_str());
     }
+
+    // AndyJ patch gates: load regardless of data-blob outcome (all OFF if cfg/section missing)
+    const std::string cfgPath = FindConfigPath(argc > 0 ? argv[0] : nullptr, dataOk ? dataPath : std::string());
+    printf("Patch config path: %s\n", cfgPath.c_str());
+    jjffe::PatchGates::Load(cfgPath.c_str());
 
     const bool bootFlow = !startAtIntroCast && !startAtShipSelect && !startMission &&
                           shipDemoIndex < 0 && planetDemoIndex < 0 && !solDemo;

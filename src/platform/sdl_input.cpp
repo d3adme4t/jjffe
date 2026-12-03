@@ -1,4 +1,5 @@
 #include "jjffe/input.h"
+#include "jjffe/core/patch_gates.h"
 #include "jjffe/platform.h"
 #include "jjffe/sound.h"
 #include <SDL.h>
@@ -195,6 +196,12 @@ void InputKeybReadStates(uint8_t* pKeys)
     ProcessSDLEvents();
     
     uint32_t curtime = SDL_GetTicks();
+    // AndyJ CheatEnabled (AJ 0x512f52): checked before this poll's key-state update on the raw key states
+    // (DOS 0x2e/0x9d/0xb8 = pKeybConvTable SDLK_c/SDLK_RCTRL/SDLK_RALT; not liveDown/LIVE_HOLD), with C's
+    // repeat time g_keyTimes[0x2e] and a fresh timer read, as AJ re-reads its timer. Body in core.cpp.
+    if (g_patchGates.CheatEnabled)
+        AndyJCheatKeyPoll(g_sdlKeyStates[SDLK_c] == 1, g_sdlKeyStates[SDLK_RCTRL] == 1,
+                          g_sdlKeyStates[SDLK_RALT] == 1, g_keyTimes[0x2e], SDL_GetTicks());
     uint8_t liveDown[256];
     LiveHoldsThisFrame(liveDown);
     

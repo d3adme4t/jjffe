@@ -453,6 +453,19 @@ void FUNC_001056(intptr_t arg);
 // so an idle frame is byte-identical to the scaffolding path.
 bool PlayerSteerAsm(const uint8_t* keyStates, int32_t rot9[9]);
 
+// FUNC_000120's video filename builder == linux/linuxdir.c:105 DirMakeAVIName.
+// The original resolves the name through pDirAVIPath, which DirInit builds from cfg
+// [DIR]/AVIPath (default "data"), so the ASM opens <cwd>/data/<stub>.avi. The port
+// never links linuxdir.c and never calls DirInit, and it never chdirs, so the
+// cwd-relative form is equivalent for fopen. Empty or NULL stub leaves the buffer
+// empty, as the ASM's unused branch does.
+//
+// When the cwd candidate is not readable and $FFE_DIR is set, the $FFE_DIR path is
+// used instead: the ASM runs from FFE_DIR where data/ is a sibling of the exe, while
+// the port typically runs from the repo root. Strictly additive, same pattern as the
+// R1244 music resolver (src/platform/sdl_sound.cpp:382).
+void MakeAVIName(char* buf, size_t bufSize, const char* stub);
+
 } // namespace jjffe
 
 #endif // JJFFE_CORE_GAMEPLAY_H
